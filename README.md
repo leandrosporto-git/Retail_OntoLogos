@@ -30,8 +30,9 @@ Continua o relatório técnico *Ontologia para diagnóstico e destinação de es
      ação comercial, baixa para produto sem valor comercial (marca descontinuada, coleção com mais de 5 anos,
      defeito sem giro), recolher e enviar à filial de defeito, manter no CD, revisar classificação) e ordena
      as recomendações pelo custo de oportunidade.
-4. Mostra tudo numa interface web (Streamlit), incluindo, para cada diagnóstico, as evidências, a regra e a versão.
-5. Tem uma aba **Assistente (Claude)** para perguntas em linguagem natural, como "liste os 10 maiores impactos a custo
+4. Mostra tudo numa interface web (Streamlit), incluindo, para cada diagnóstico, as evidências, a regra e a versão,
+   e um relatório de produto com as recomendações, exportável para Excel.
+5. Tem uma aba **Analista de Planejamento de AI** (Claude) para perguntas em linguagem natural, como "liste os 10 maiores impactos a custo
    dos produtos potencialmente obsoletos e proponha um plano de ação". O Claude não escreve consultas: ele só chama
    seis ferramentas de leitura com consultas Cypher fixas (`src/retail_ontologos/assistente.py`), e a tela mostra
    quais consultas ele fez. Assim os números da resposta são os mesmos do grafo e das regras.
@@ -90,7 +91,7 @@ Os testes usam sempre a base fictícia, mesmo com `DADOS` definida.
 
 ### Ativar o assistente (Claude)
 
-A aba Assistente usa a API da Anthropic, que é paga por uso (cada pergunta custa alguns centavos de dólar).
+A aba Analista de Planejamento de AI usa a API da Anthropic, que é paga por uso (cada pergunta custa alguns centavos de dólar).
 
 1. Crie uma conta em <https://platform.claude.com>, adicione crédito em **Billing** e gere uma chave em
    **API keys** (começa com `sk-ant-`).

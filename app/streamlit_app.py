@@ -2,6 +2,7 @@
 
 Execute com:  streamlit run app/streamlit_app.py
 """
+import io
 import os
 import sys
 from pathlib import Path
@@ -64,8 +65,8 @@ with st.sidebar:
     f_janela = st.selectbox("Demanda (eixo vertical do gráfico)", list(JANELAS), index=1,
                             help="Peças vendidas (vendas válidas nas filiais do escopo) na janela escolhida. Com 180 dias, todo produto sem giro fica em zero, porque é essa a regra; 12 meses mostra quanto ele vendia antes de parar.")
 
-aba_visao, aba_produto, aba_motivos, aba_regras, aba_assistente = st.tabs(
-    ["Visão geral", "Detalhe do produto-cor", "Motivos e recomendações", "Regras", "Assistente (Claude)"])
+aba_visao, aba_assistente, aba_produto, aba_relatorio = st.tabs(
+    ["Visão geral", "Analista de Planejamento de AI", "Detalhe do produto-cor", "Relatório de produto"])
 
 base = consultar("""
     MATCH (r:PosicaoRede)-[:REFERE_SE_A]->(pc:ProdutoCor)-[:VARIACAO_DE]->(p:Produto)-[:PERTENCE_A_MARCA]->(m:Marca)
@@ -207,7 +208,7 @@ with aba_produto:
             for r in linha["recomendacoes"]:
                 st.markdown(f"- Recomendação {r}")
 
-with aba_motivos:
+with aba_relatorio:
     recs = consultar("""
         MATCH (rec:Recomendacao)-[:SUGERE_ACAO]->(a:AcaoDestinacao)
         MATCH (rec)-[:CONSIDERA]->(x)<-[:TEM_MOTIVO|RECEBE_DIAGNOSTICO]-(r:PosicaoRede)-[:REFERE_SE_A]->(pc:ProdutoCor)
@@ -217,17 +218,25 @@ with aba_motivos:
                rec.percentualSugerido AS `%`, rec.justificativa AS Justificativa
         ORDER BY Prioridade""")
     if not recs.empty:
-        recs = recs[recs["Produto-cor"].isin(filtro["Produto-cor"])]  # respeita os filtros de marca e condição
-        st.caption(f"{num(len(recs))} recomendações, da maior prioridade (maior custo de oportunidade) para a menor. "
-                   "Os filtros da barra lateral valem aqui.")
-    st.dataframe(recs, hide_index=True, width="stretch")
+        # junta os dados do produto-cor; o merge interno também aplica os filtros de marca e condição
+        colunas = ["Produto-cor", "Produto", "Marca", "Subgrupo", "Situação", "Condição", "Saldo", "Idade (meses)",
+                   "Dias sem venda", "Valor a custo (R$)", "Custo de oportunidade (R$)"]
+        recs = recs.merge(filtro[colunas], on="Produto-cor", how="inner")
+        recs = recs[["Prioridade"] + colunas + ["Considera", "Ação", "%", "Justificativa"]]
+        topo_rel = st.columns([3, 1])
+        topo_rel[0].caption(f"{num(len(recs))} recomendações, da maior prioridade (maior custo de oportunidade) para a "
+                            "menor. Os filtros da barra lateral valem aqui e no arquivo exportado.")
 
-with aba_regras:
-    st.dataframe(consultar("""
-        MATCH (r:RegraNegocio)
-        RETURN r.id AS Regra, r.versao AS `Versão`, r.areaResponsavel AS `Área`, r.arquivo AS Arquivo
-        ORDER BY Regra"""), hide_index=True, width="stretch")
-    st.markdown("Cada regra é um arquivo `.cypher` na pasta `regras/`, e os limites ficam em `regras/parametros.yaml`.")
+        def para_excel(tabela=recs) -> bytes:
+            buffer = io.BytesIO()
+            with pd.ExcelWriter(buffer, engine="openpyxl") as escritor:
+                tabela.to_excel(escritor, sheet_name="Relatório de produto", index=False)
+            return buffer.getvalue()
+
+        topo_rel[1].download_button("Exportar para Excel", data=para_excel, on_click="ignore", width="stretch",
+                                    file_name=f"relatorio_produto_{PARAM['data_referencia']}.xlsx",
+                                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    st.dataframe(recs, hide_index=True, width="stretch")
 
 EXEMPLOS = ["Liste os 10 maiores impactos a custo dos produtos potencialmente obsoletos e proponha um plano de ação.",
             "Quais marcas concentram mais estoque potencialmente obsoleto?",
