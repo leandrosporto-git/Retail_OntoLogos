@@ -49,11 +49,15 @@ def ler_consultas(pasta: Path = PASTA_REGRAS) -> list[Consulta]:
 
 def limpar_resultados(sessao) -> None:
     """Apaga resultados de execuções anteriores, mantendo os dados de entrada."""
-    sessao.run("""MATCH (n) WHERE n:PosicaoRede OR n:Diagnostico OR n:Evidencia OR n:Motivo OR n:Recomendacao
-                  OR n:RegraNegocio OR n:EscopoRede
-                  CALL (n) { DETACH DELETE n } IN TRANSACTIONS OF 5000 ROWS""")
-    sessao.run("MATCH (:PosicaoEstoque)-[t:TEM_CONDICAO]->() DELETE t")
-    sessao.run("MATCH (p:PosicaoEstoque) WHERE p.alertaConsistencia IS NOT NULL REMOVE p.alertaConsistencia")
+    resultado = ("{x}:PosicaoRede OR {x}:Diagnostico OR {x}:Evidencia OR {x}:Motivo OR {x}:Recomendacao "
+                 "OR {x}:RegraNegocio OR {x}:EscopoRede")
+    # relacionamentos primeiro, em lotes (DETACH DELETE de nós muito ligados estoura a memória), depois os nós
+    sessao.run(f"""MATCH (a)-[r]->(b) WHERE {resultado.format(x='a')} OR {resultado.format(x='b')}
+                   CALL (r) {{ DELETE r }} IN TRANSACTIONS OF 10000 ROWS""")
+    sessao.run(f"MATCH (n) WHERE {resultado.format(x='n')} CALL (n) {{ DELETE n }} IN TRANSACTIONS OF 10000 ROWS")
+    sessao.run("MATCH (:PosicaoEstoque)-[t:TEM_CONDICAO]->() CALL (t) { DELETE t } IN TRANSACTIONS OF 10000 ROWS")
+    sessao.run("""MATCH (p:PosicaoEstoque) WHERE p.alertaConsistencia IS NOT NULL
+                  CALL (p) { REMOVE p.alertaConsistencia } IN TRANSACTIONS OF 10000 ROWS""")
 
 
 def argumentos(parametros: dict, data_referencia: date | None = None) -> dict:
