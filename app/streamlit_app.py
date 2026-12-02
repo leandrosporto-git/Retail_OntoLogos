@@ -206,14 +206,19 @@ with aba_produto:
                 st.markdown(f"- Recomendação {r}")
 
 with aba_motivos:
-    st.dataframe(consultar("""
-        MATCH (rec:Recomendacao)-[:SUGERE_ACAO]->(a:AcaoDestinacao), (rec)-[:CONSIDERA]->(x)
-        MATCH (r:PosicaoRede)-[:REFERE_SE_A]->(pc) WHERE (r)-[:TEM_MOTIVO]->(x) OR (r)-[:RECEBE_DIAGNOSTICO]->(x)
+    recs = consultar("""
+        MATCH (rec:Recomendacao)-[:SUGERE_ACAO]->(a:AcaoDestinacao)
+        MATCH (rec)-[:CONSIDERA]->(x)<-[:TEM_MOTIVO|RECEBE_DIAGNOSTICO]-(r:PosicaoRede)-[:REFERE_SE_A]->(pc:ProdutoCor)
         OPTIONAL MATCH (x)-[:DO_TIPO_MOTIVO]->(t:TipoMotivo)
         RETURN rec.prioridade AS Prioridade, pc.codigo AS `Produto-cor`,
                coalesce(t.descricao, 'Diagnóstico') AS `Considera`, a.descricao AS `Ação`,
                rec.percentualSugerido AS `%`, rec.justificativa AS Justificativa
-        ORDER BY Prioridade"""), hide_index=True, width="stretch")
+        ORDER BY Prioridade""")
+    if not recs.empty:
+        recs = recs[recs["Produto-cor"].isin(filtro["Produto-cor"])]  # respeita os filtros de marca e condição
+        st.caption(f"{num(len(recs))} recomendações, da maior prioridade (maior custo de oportunidade) para a menor. "
+                   "Os filtros da barra lateral valem aqui.")
+    st.dataframe(recs, hide_index=True, width="stretch")
 
 with aba_regras:
     st.dataframe(consultar("""
