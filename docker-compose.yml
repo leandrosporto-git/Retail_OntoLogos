@@ -21,6 +21,8 @@ services:
       NEO4J_USER: neo4j
       NEO4J_PASSWORD: retail_ontologos
       DADOS: ${DADOS:-dados/exemplo}   # dados reais: pasta dados/real (fora do Git), ver README
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}   # aba Assistente: chave lida do arquivo .env (fora do Git)
+      ANTHROPIC_MODEL: ${ANTHROPIC_MODEL:-claude-opus-5-5}
     ports:
       - "8501:8501"   # interface: http://localhost:8501
     depends_on:

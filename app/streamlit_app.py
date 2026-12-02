@@ -2,16 +2,18 @@
 
 Execute com:  streamlit run app/streamlit_app.py
 """
+import os
 import sys
 from pathlib import Path
 
 import altair as alt
+import anthropic
 import pandas as pd
 import streamlit as st
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from retail_ontologos import carga, motor  # noqa: E402
+from retail_ontologos import assistente, carga, motor  # noqa: E402
 from retail_ontologos.conexao import conectar, pasta_dados  # noqa: E402
 
 st.set_page_config(page_title="Retail OntoLogos", layout="wide")
@@ -62,8 +64,8 @@ with st.sidebar:
     f_janela = st.selectbox("Demanda (eixo vertical do gráfico)", list(JANELAS), index=1,
                             help="Peças vendidas (vendas válidas nas filiais do escopo) na janela escolhida. Com 180 dias, todo produto sem giro fica em zero, porque é essa a regra; 12 meses mostra quanto ele vendia antes de parar.")
 
-aba_visao, aba_produto, aba_motivos, aba_regras = st.tabs(
-    ["Visão geral", "Detalhe do produto-cor", "Motivos e recomendações", "Regras"])
+aba_visao, aba_produto, aba_motivos, aba_regras, aba_assistente = st.tabs(
+    ["Visão geral", "Detalhe do produto-cor", "Motivos e recomendações", "Regras", "Assistente (Claude)"])
 
 base = consultar("""
     MATCH (r:PosicaoRede)-[:REFERE_SE_A]->(pc:ProdutoCor)-[:VARIACAO_DE]->(p:Produto)-[:PERTENCE_A_MARCA]->(m:Marca)
@@ -226,3 +228,81 @@ with aba_regras:
         RETURN r.id AS Regra, r.versao AS `Versão`, r.areaResponsavel AS `Área`, r.arquivo AS Arquivo
         ORDER BY Regra"""), hide_index=True, width="stretch")
     st.markdown("Cada regra é um arquivo `.cypher` na pasta `regras/`, e os limites ficam em `regras/parametros.yaml`.")
+
+EXEMPLOS = ["Liste os 10 maiores impactos a custo dos produtos potencialmente obsoletos e proponha um plano de ação.",
+            "Quais marcas concentram mais estoque potencialmente obsoleto?",
+            "Resuma o estoque por situação e diga onde agir primeiro."]
+ROTULO_FERRAMENTA = {"resumo_situacoes": "resumo por situação", "resumo_por_marca": "resumo por marca",
+                     "ranking_produtos": "ranking de produtos-cor", "diagnosticar_produto": "diagnóstico do produto-cor",
+                     "resumo_recomendacoes": "resumo das recomendações", "consultar_regras": "regras e parâmetros"}
+
+
+def descrever_chamada(nome: str, args: dict) -> str:
+    filtros = ", ".join(f"{k}={v}" for k, v in args.items())
+    return ROTULO_FERRAMENTA.get(nome, nome) + (f" ({filtros})" if filtros else "")
+
+
+with aba_assistente:
+    st.caption("Pergunte em linguagem natural. O Claude consulta o grafo só por ferramentas de leitura, com as "
+               "mesmas regras e números das outras abas, e mostra quais consultas fez. Os filtros da barra lateral "
+               "não valem aqui: diga a marca ou a situação na pergunta.")
+    chave = os.environ.get("ANTHROPIC_API_KEY", "")
+    if not chave:
+        st.info("Para usar o assistente, coloque sua chave de API da Anthropic no arquivo .env "
+                "(linha ANTHROPIC_API_KEY=...) e reinicie, ou cole a chave abaixo (vale só enquanto a página estiver aberta).")
+        chave = st.text_input("Chave de API da Anthropic", type="password")
+    if "chat_api" not in st.session_state:
+        st.session_state.chat_api, st.session_state.chat_tela = [], []
+
+    topo = st.columns([4, 1])
+    if topo[1].button("Nova conversa", width="stretch"):
+        st.session_state.chat_api, st.session_state.chat_tela = [], []
+    conversa = st.container()  # a conversa fica acima dos exemplos e da caixa de pergunta
+    for msg in st.session_state.chat_tela:
+        with conversa.chat_message(msg["papel"]):
+            if msg.get("consultas"):
+                with st.expander(f"{len(msg['consultas'])} consulta(s) ao grafo"):
+                    for c in msg["consultas"]:
+                        st.markdown(f"- {c}")
+            st.markdown(msg["texto"])
+
+    pergunta = None
+    if not st.session_state.chat_tela:
+        st.markdown("Exemplos:")
+        for i, ex in enumerate(EXEMPLOS):
+            if st.button(ex, key=f"ex_{i}", disabled=not chave):
+                pergunta = ex
+    pergunta = st.chat_input("Escreva sua pergunta", disabled=not chave) or pergunta
+
+    if pergunta and chave:
+        st.session_state.chat_tela.append({"papel": "user", "texto": pergunta})
+        with conversa.chat_message("user"):
+            st.markdown(pergunta)
+        with conversa.chat_message("assistant"):
+            consultas = []
+            andamento = st.status("Consultando o grafo...", expanded=False)
+
+            def registrar(nome, args):
+                consultas.append(descrever_chamada(nome, args))
+                andamento.write(consultas[-1])
+
+            tamanho = len(st.session_state.chat_api)
+            st.session_state.chat_api.append({"role": "user", "content": pergunta})
+            dados = ("dados de exemplo fictícios" if PASTA.name == "exemplo" else f"pasta {PASTA.name}")
+            try:
+                texto = assistente.responder(anthropic.Anthropic(api_key=chave), st.session_state.chat_api,
+                                             assistente.leitor(driver()), PARAM, dados, ao_chamar=registrar)
+            except anthropic.AuthenticationError:
+                texto = "A chave de API foi recusada. Confira se copiou a chave inteira, sem espaços."
+            except anthropic.APIConnectionError:
+                texto = "Não consegui falar com a API da Anthropic. Verifique a conexão com a internet."
+            except anthropic.APIStatusError as erro:
+                texto = f"A API da Anthropic devolveu um erro ({erro.status_code}): {erro.message}"
+            else:
+                tamanho = None
+            if tamanho is not None:  # erro: tira a pergunta do histórico para a conversa continuar válida
+                del st.session_state.chat_api[tamanho:]
+            andamento.update(label=f"{len(consultas)} consulta(s) ao grafo", state="complete")
+            st.markdown(texto)
+        st.session_state.chat_tela.append({"papel": "assistant", "texto": texto, "consultas": consultas})
+        st.rerun()  # redesenha sem os exemplos

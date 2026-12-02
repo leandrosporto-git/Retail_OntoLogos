@@ -31,6 +31,10 @@ Continua o relatório técnico *Ontologia para diagnóstico e destinação de es
      defeito sem giro), recolher e enviar à filial de defeito, manter no CD, revisar classificação) e ordena
      as recomendações pelo custo de oportunidade.
 4. Mostra tudo numa interface web (Streamlit), incluindo, para cada diagnóstico, as evidências, a regra e a versão.
+5. Tem uma aba **Assistente (Claude)** para perguntas em linguagem natural, como "liste os 10 maiores impactos a custo
+   dos produtos potencialmente obsoletos e proponha um plano de ação". O Claude não escreve consultas: ele só chama
+   seis ferramentas de leitura com consultas Cypher fixas (`src/retail_ontologos/assistente.py`), e a tela mostra
+   quais consultas ele fez. Assim os números da resposta são os mesmos do grafo e das regras.
 
 ## Como rodar
 
@@ -84,6 +88,20 @@ $env:DADOS="dados/real"; docker compose up --build     # Windows (PowerShell)
 
 Os testes usam sempre a base fictícia, mesmo com `DADOS` definida.
 
+### Ativar o assistente (Claude)
+
+A aba Assistente usa a API da Anthropic, que é paga por uso (cada pergunta custa alguns centavos de dólar).
+
+1. Crie uma conta em <https://platform.claude.com>, adicione crédito em **Billing** e gere uma chave em
+   **API keys** (começa com `sk-ant-`).
+2. Na pasta do projeto, crie um arquivo `.env` (pode copiar o `.env.example`) com a linha
+   `ANTHROPIC_API_KEY=sk-ant-...`. O `.env` está no `.gitignore`: a chave nunca vai ao repositório.
+3. Rode de novo com `docker compose up --build`.
+
+Sem a chave, a aba pede que você cole a chave na própria tela (vale só enquanto a página estiver aberta).
+O modelo padrão é `claude-opus-5-5`; para trocar, defina `ANTHROPIC_MODEL` no `.env`. Se o modelo recusar um pedido,
+a API repete o pedido automaticamente num modelo reserva (recurso `fallbacks` da API).
+
 ### Testes
 
 ```bash
@@ -101,7 +119,7 @@ entre o grafo e a ontologia. Sem Neo4j disponível, os testes que dependem do ba
 | `ontologia/` | Ontologia OWL em Turtle (abre no [Protégé](https://protege.stanford.edu/)) |
 | `regras/` | Regras em Cypher (`01_preparacao` a `04_recomendacao`) e `parametros.yaml` com data de referência, escopo, limites e taxa de custo de capital |
 | `dados/exemplo/` | Dataset sintético (120 produtos, semente 42, mais 17 casos de controle `CTRL-*`) no formato de marcas, coleções, filiais, produtos, produtos_cor, skus, classificacoes, estoque e vendas |
-| `src/retail_ontologos/` | Gerador de dados, carga, motor de regras, leitura da ontologia |
+| `src/retail_ontologos/` | Gerador de dados, carga, motor de regras, leitura da ontologia, assistente (ferramentas do Claude) |
 | `app/` | Interface Streamlit |
 | `tests/` | Testes automatizados |
 | `docs/` | Questões de competência e mapeamento OWL → Neo4j |
