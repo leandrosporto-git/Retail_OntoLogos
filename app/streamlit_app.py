@@ -12,7 +12,7 @@ import streamlit as st
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from retail_ontologos import carga, motor  # noqa: E402
-from retail_ontologos.conexao import conectar  # noqa: E402
+from retail_ontologos.conexao import conectar, pasta_dados  # noqa: E402
 
 st.set_page_config(page_title="Retail OntoLogos", layout="wide")
 
@@ -36,8 +36,10 @@ def consultar(cypher: str, **params) -> pd.DataFrame:
 
 
 st.title("Retail OntoLogos")
+PASTA = pasta_dados()
 st.caption("Diagnóstico e destinação de estoques obsoletos no varejo de moda, com regras explícitas e rastreáveis. "
-           "Dados de exemplo fictícios.")
+           + ("Dados de exemplo fictícios." if PASTA.name == "exemplo"
+              else f"Dados da pasta {PASTA.name}, foto de estoque de {PARAM['data_referencia']}."))
 
 try:
     driver()
@@ -47,9 +49,9 @@ except Exception as erro:
 
 with st.sidebar:
     st.header("Dados")
-    if st.button("Recarregar dados de exemplo e rodar as regras"):
+    if st.button("Recarregar os dados e rodar as regras"):
         with st.spinner("Carregando..."):
-            carga.carregar_tudo(carga.RAIZ / "dados" / "exemplo")
+            carga.carregar_tudo(pasta_dados())
             motor.executar(verbose=False)
         st.success("Pronto.")
     st.header("Filtros")
@@ -72,11 +74,11 @@ base = consultar("""
            r.diasSemVenda AS `Dias sem venda`, r.valorACusto AS `Valor a custo (R$)`,
            r.custoOportunidade AS `Custo de oportunidade (R$)`,
            [(r)-[:TEM_MOTIVO]->(:Motivo)-[:DO_TIPO_MOTIVO]->(t) | t.descricao] AS Motivos,
-           reduce(s = 0, q IN [(r)-[:AVALIADA_NO_ESCOPO]->(:EscopoRede)-[:INCLUI_FILIAL]->(:Filial)<-[:OCORREU_EM]-(v:Venda)-[:REFERE_SE_A]->(pc)
+           reduce(tot = 0, q IN [(r)-[:AVALIADA_NO_ESCOPO]->(:EscopoRede)-[:INCLUI_FILIAL]->(:Filial)<-[:OCORREU_EM]-(v:Venda)-[:REFERE_SE_A]->(pc)
                                WHERE v.tipoMovimento IN $tipos AND v.dataVenda <= r.dataReferencia
-                                 AND v.dataVenda > r.dataReferencia - duration({days: $dias}) | v.quantidade] | s + q) AS demanda,
-           reduce(s = 0, q IN [(r)-[:CONSOLIDA]->(p)-[:TEM_CONDICAO]->(:CondicaoComercial {nome: 'ComDefeito'})
-                               | p.quantidade] | s + q) AS pecasComDefeito""",
+                                 AND v.dataVenda > r.dataReferencia - duration({days: $dias}) | v.quantidade] | tot + q) AS demanda,
+           reduce(tot = 0, q IN [(r)-[:CONSOLIDA]->(pe:PosicaoEstoque)-[:TEM_CONDICAO]->(:CondicaoComercial {nome: 'ComDefeito'})
+                               | pe.quantidade] | tot + q) AS pecasComDefeito""",
                  tipos=PARAM["venda_valida"]["tipos"], dias=JANELAS[f_janela])
 if base.empty:
     st.warning("O grafo está vazio. Use o botão na barra lateral para carregar os dados de exemplo.")
@@ -104,6 +106,11 @@ def num(x) -> str:
     return f"{x:,.0f}".replace(",", ".")
 
 
+def reais_curto(x) -> str:
+    """Valor em reais que cabe no card: R$ 107.321, R$ 1,19 mi."""
+    return f"R$ {x / 1e6:.2f} mi".replace(".", ",") if abs(x) >= 1e6 else f"R$ {num(x)}"
+
+
 def pct(parte, todo) -> str:
     return f"{(100 * parte / todo if todo else 0):.0f}% do total"
 
@@ -111,11 +118,10 @@ def pct(parte, todo) -> str:
 with aba_visao:
     tot_refs, tot_pecas = len(filtro), filtro["Saldo"].sum()
     tot_valor, tot_custo = filtro["Valor a custo (R$)"].sum(), filtro["Custo de oportunidade (R$)"].sum()
-    c1, c2, c3, c4 = st.columns(4)
+    c1, c2, c3 = st.columns(3)
     c1.metric("Produtos-cor (referências)", num(tot_refs))
     c2.metric("Peças em estoque", num(tot_pecas))
     c3.metric("Estoque a custo", f"R$ {num(tot_valor)}")
-    c4.metric("Custo de oportunidade", f"R$ {num(tot_custo)}")
     st.caption("Clique num card para ver só os produtos-cor daquela situação no gráfico e na tabela; clique de novo "
                "para voltar a todos.")
     cards = st.columns(len(SITUACOES))
@@ -127,7 +133,7 @@ with aba_visao:
             # Altura fixa do título: "Potencialmente obsoleto" quebra em duas linhas e desalinhava os cards.
             st.markdown(f"<div style='min-height:3.2em;font-weight:600'>{rotulo}</div>", unsafe_allow_html=True)
             custo = grupo["Custo de oportunidade (R$)"].sum()
-            st.metric("Custo de oportunidade", f"R$ {num(custo)}")
+            st.metric("Custo de oportunidade", reais_curto(custo), help=f"R$ {num(custo)}")
             st.markdown(f"<small>({pct(custo, tot_custo)})<br>"
                         f"{num(grupo['Saldo'].sum())} peças ({pct(grupo['Saldo'].sum(), tot_pecas)})<br>"
                         f"{num(len(grupo))} referências ({pct(len(grupo), tot_refs)})</small>",
@@ -143,11 +149,13 @@ with aba_visao:
     eixo_x = alt.X("Idade (meses):Q", title="Idade do estoque (meses desde o lançamento)",
                    scale=alt.Scale(domain=[0, limite_x]),
                    axis=alt.Axis(values=list(range(0, limite_x + 1, 6)), grid=True))
+    teto_y = max(10, int(pontos[col_dem].max()) if not pontos.empty else 10)
+    marcas_y = [v for v in (0, 1, 3, 10, 30, 100, 300, 1000, 3000, 10000, 30000, 100000) if v <= teto_y]
     dispersao = alt.Chart(pontos).mark_circle(size=90, opacity=0.8, stroke="white", strokeWidth=0.5).encode(
         x=eixo_x,
         y=alt.Y(field=col_dem, type="quantitative", title=f"Demanda: {col_dem.lower()}",
-              scale=alt.Scale(domainMin=0, domainMax=max(10, int(pontos[col_dem].max()) if not pontos.empty else 10)),
-              axis=alt.Axis(format=",.0f")),
+              scale=alt.Scale(type="symlog", domainMin=0, domainMax=teto_y),
+              axis=alt.Axis(format=",.0f", values=marcas_y)),
         color=alt.Color("Condição:N", scale=alt.Scale(domain=list(CORES), range=list(CORES.values())),
                         legend=alt.Legend(title=None, orient="top")),
         tooltip=["Produto-cor", "Produto", "Marca", "Situação", "Condição", "Idade (meses)", col_dem, "Saldo",
@@ -157,7 +165,7 @@ with aba_visao:
     texto = alt.Chart(pd.DataFrame({"x": [limite], "t": [f"{limite} meses"]})).mark_text(
         align="left", dx=4, dy=-6, color="#666", baseline="top").encode(x="x:Q", y=alt.value(0), text="t:N")
     st.altair_chart(alt.layer(regra, texto, dispersao).properties(height=420), width="stretch")
-    nota = f"Cada ponto é um produto-cor. A linha tracejada marca o limite de idade da regra ({limite} meses)."
+    nota = f"Cada ponto é um produto-cor. A linha tracejada marca o limite de idade da regra ({limite} meses). O eixo vertical usa escala logarítmica, para que produtos de venda baixa e alta caibam no mesmo gráfico."
     if sem_data:
         nota += f" {sem_data} produto(s)-cor sem data de lançamento não aparecem no gráfico (diagnóstico pendente)."
     st.caption(nota)

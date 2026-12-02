@@ -1,3 +1,4 @@
+import os
 import sys
 from pathlib import Path
 
@@ -5,6 +6,7 @@ import pytest
 
 RAIZ = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(RAIZ / "src"))
+os.environ["DADOS"] = "dados/exemplo"  # os testes usam sempre a base fictícia, mesmo se a interface roda com dados reais
 
 from retail_ontologos import carga, motor  # noqa: E402
 from retail_ontologos.conexao import conectar  # noqa: E402

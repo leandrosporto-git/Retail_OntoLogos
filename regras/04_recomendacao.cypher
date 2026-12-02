@@ -100,8 +100,7 @@ RETURN count(rec) AS recomendacoes;
 
 // regra: R03 | versao: 0.3.0 | area: Planejamento
 // descricao: Prioridade: ordena as recomendações pelo custo de oportunidade da posição na rede (1 = atuar primeiro). O excesso entra como qualificador quando a fórmula estiver definida.
-MATCH (rec:Recomendacao)-[:CONSIDERA]->(x)
-MATCH (r:PosicaoRede) WHERE (r)-[:TEM_MOTIVO]->(x) OR (r)-[:RECEBE_DIAGNOSTICO]->(x)
+MATCH (rec:Recomendacao)-[:CONSIDERA]->(x)<-[:TEM_MOTIVO|RECEBE_DIAGNOSTICO]-(r:PosicaoRede)
 WITH rec, max(coalesce(r.custoOportunidade, 0)) AS custo
 ORDER BY custo DESC, rec.id
 WITH collect(rec) AS recs
