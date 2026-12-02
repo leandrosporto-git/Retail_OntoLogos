@@ -104,8 +104,21 @@ def _vazio_para_none(linhas: list[dict]) -> list[dict]:
     return [{k: (None if v == "" else v) for k, v in linha.items()} for linha in linhas]
 
 
+LOTE = 2000  # linhas por transação: mantém a memória do Neo4j baixa mesmo com bases reais grandes
+
+
+def _em_lotes(sessao, cypher: str, linhas: list[dict]) -> None:
+    """Roda a consulta (que usa UNWIND $linhas) em lotes, uma transação por lote."""
+    for inicio in range(0, len(linhas), LOTE):
+        sessao.run(cypher, linhas=linhas[inicio:inicio + LOTE])
+
+
 def limpar(sessao) -> None:
-    sessao.run("MATCH (n) CALL (n) { DETACH DELETE n } IN TRANSACTIONS OF 5000 ROWS")
+    """Apaga o grafo inteiro em lotes: primeiro os relacionamentos, depois os nós. Apagar nó com relacionamentos
+    (DETACH DELETE) estoura a memória quando um nó tem dezenas de milhares de ligações, como uma filial ou um
+    valor de lista (ex.: a condição Sem defeito)."""
+    sessao.run("MATCH ()-[r]->() CALL (r) { DELETE r } IN TRANSACTIONS OF 10000 ROWS")
+    sessao.run("MATCH (n) CALL (n) { DELETE n } IN TRANSACTIONS OF 10000 ROWS")
 
 
 def criar_restricoes(sessao) -> None:
@@ -143,26 +156,26 @@ def mapa_filiais(filiais: list[dict]) -> dict[str, str]:
 
 def carregar_dados(sessao, pasta: Path) -> dict[str, int]:
     marcas = _vazio_para_none(_ler_csv(pasta, "marcas"))
-    sessao.run("""
+    _em_lotes(sessao, """
         UNWIND $linhas AS l
         CREATE (:Marca {codigo: l.codigo, nome: l.nome,
                         descontinuadaDesde: CASE WHEN l.descontinuada_desde IS NULL THEN null
-                                                 ELSE date(l.descontinuada_desde) END})""", linhas=marcas)
+                                                 ELSE date(l.descontinuada_desde) END})""", marcas)
     colecoes = _vazio_para_none(_ler_csv(pasta, "colecoes"))
-    sessao.run("""
+    _em_lotes(sessao, """
         UNWIND $linhas AS l
         MATCH (m:Marca {codigo: l.marca})
         CREATE (c:Colecao {codigo: l.codigo, nome: l.nome, temporada: l.temporada, ano: toInteger(l.ano),
                            inicioColecao: date(l.inicio_colecao), inicioSale: date(l.inicio_sale),
                            inicioOff1: date(l.inicio_off1), inicioOff2: date(l.inicio_off2),
                            inicioOff3: date(l.inicio_off3)})
-        CREATE (c)-[:COLECAO_DA_MARCA]->(m)""", linhas=colecoes)
+        CREATE (c)-[:COLECAO_DA_MARCA]->(m)""", colecoes)
 
     filiais = _vazio_para_none(_ler_csv(pasta, "filiais"))
     for f in filiais:
         f["canal_nome"], f["tipo_nome"] = CANAL[f["canal"]], TIPO_FILIAL[f["tipo"]]
         f["anteriores"] = (f["nomes_anteriores"] or "").split("|") if f["nomes_anteriores"] else []
-    sessao.run("""
+    _em_lotes(sessao, """
         UNWIND $linhas AS l
         MATCH (m:Marca {codigo: l.fachada}), (c:Canal {nome: l.canal_nome}), (t:TipoFilial {nome: l.tipo_nome})
         CREATE (f:Filial {codigo: l.codigo, nome: l.nome, nomesAnteriores: l.anteriores, cidade: l.cidade,
@@ -170,17 +183,17 @@ def carregar_dados(sessao, pasta: Path) -> dict[str, int]:
                           dataFechamento: CASE WHEN l.data_fechamento IS NULL THEN null ELSE date(l.data_fechamento) END})
         CREATE (f)-[:OPERA_SOB_FACHADA]->(m)
         CREATE (f)-[:TEM_CANAL]->(c)
-        CREATE (f)-[:DO_TIPO_FILIAL]->(t)""", linhas=filiais)
+        CREATE (f)-[:DO_TIPO_FILIAL]->(t)""", filiais)
 
     produtos = _ler_csv(pasta, "produtos")
-    sessao.run("""
+    _em_lotes(sessao, """
         UNWIND $linhas AS l
         MATCH (m:Marca {codigo: l.marca})
         CREATE (p:Produto {codigo: l.produto, descricao: l.descricao, negocio: l.negocio, linha: l.linha,
                            grupo: l.grupo, subgrupo: l.subgrupo})
-        CREATE (p)-[:PERTENCE_A_MARCA]->(m)""", linhas=produtos)
+        CREATE (p)-[:PERTENCE_A_MARCA]->(m)""", produtos)
     produtos_cor = _vazio_para_none(_ler_csv(pasta, "produtos_cor"))
-    sessao.run("""
+    _em_lotes(sessao, """
         UNWIND $linhas AS l
         MATCH (p:Produto {codigo: l.produto})
         CREATE (pc:ProdutoCor {codigo: l.produto_cor, cor: l.cor,
@@ -193,15 +206,15 @@ def carregar_dados(sessao, pasta: Path) -> dict[str, int]:
         OPTIONAL MATCH (ca:Colecao {codigo: l.colecao_atual})
         FOREACH (_ IN CASE WHEN co IS NULL THEN [] ELSE [1] END | CREATE (pc)-[:TEM_COLECAO_ORIGINAL]->(co))
         FOREACH (_ IN CASE WHEN ca IS NULL THEN [] ELSE [1] END | CREATE (pc)-[:TEM_COLECAO_ATUAL]->(ca))""",
-                linhas=produtos_cor)
+                produtos_cor)
     skus = _ler_csv(pasta, "skus")
-    sessao.run("""
+    _em_lotes(sessao, """
         UNWIND $linhas AS l
         MATCH (pc:ProdutoCor {codigo: l.produto_cor})
         CREATE (s:SKU {codigo: l.sku, tamanho: l.tamanho, grade: l.grade})
-        CREATE (s)-[:TAMANHO_DE]->(pc)""", linhas=skus)
+        CREATE (s)-[:TAMANHO_DE]->(pc)""", skus)
     classificacoes = _vazio_para_none(_ler_csv(pasta, "classificacoes"))
-    sessao.run("""
+    _em_lotes(sessao, """
         UNWIND $linhas AS l
         MATCH (pc:ProdutoCor {codigo: l.produto_cor}), (v:ValorClassificacao {nome: l.valor})
         CREATE (pc)-[:TEM_CLASSIFICACAO]->(c:ClassificacaoVigencia {
@@ -210,7 +223,7 @@ def carregar_dados(sessao, pasta: Path) -> dict[str, int]:
         CREATE (c)-[:TEM_VALOR]->(v)
         WITH c, l WHERE l.filial IS NOT NULL
         MATCH (f:Filial {codigo: l.filial})
-        CREATE (c)-[:RESTRINGE_DESTINO]->(f)""", linhas=classificacoes)
+        CREATE (c)-[:RESTRINGE_DESTINO]->(f)""", classificacoes)
 
     mapa = mapa_filiais(filiais)
     sem_filial = 0
@@ -221,14 +234,14 @@ def carregar_dados(sessao, pasta: Path) -> dict[str, int]:
             sem_filial += 1
             continue
         estoque.append({**e, "codigo_filial": codigo, "id": f"{e['produto_cor']}@{codigo}@{e['data']}"})
-    sessao.run("""
+    _em_lotes(sessao, """
         UNWIND $linhas AS l
         MATCH (pc:ProdutoCor {codigo: l.produto_cor}), (f:Filial {codigo: l.codigo_filial})
         MERGE (p:PosicaoEstoque {id: l.id})
           ON CREATE SET p.dataReferencia = date(l.data), p.quantidade = 0
         SET p.quantidade = p.quantidade + toInteger(l.quantidade)
         MERGE (p)-[:REFERE_SE_A]->(pc)
-        MERGE (p)-[:ESTA_EM]->(f)""", linhas=estoque)
+        MERGE (p)-[:ESTA_EM]->(f)""", estoque)
     vendas = []
     for v in _ler_csv(pasta, "vendas"):
         codigo = mapa.get(v["filial"])
@@ -236,14 +249,14 @@ def carregar_dados(sessao, pasta: Path) -> dict[str, int]:
             sem_filial += 1
             continue
         vendas.append({**v, "codigo_filial": codigo})
-    sessao.run("""
+    _em_lotes(sessao, """
         UNWIND $linhas AS l
         CALL (l) {
           MATCH (pc:ProdutoCor {codigo: l.produto_cor}), (f:Filial {codigo: l.codigo_filial})
           CREATE (v:Venda {dataVenda: date(l.data), quantidade: toInteger(l.quantidade), tipoMovimento: l.tipo})
           CREATE (v)-[:REFERE_SE_A]->(pc)
           CREATE (v)-[:OCORREU_EM]->(f)
-        } IN TRANSACTIONS OF 5000 ROWS""", linhas=vendas)
+        } IN TRANSACTIONS OF 5000 ROWS""", vendas)
     return {"marcas": len(marcas), "colecoes": len(colecoes), "filiais": len(filiais), "produtos": len(produtos),
             "produtos_cor": len(produtos_cor), "skus": len(skus), "classificacoes": len(classificacoes),
             "posicoes_estoque": len(estoque), "vendas": len(vendas), "linhas_sem_filial": sem_filial}

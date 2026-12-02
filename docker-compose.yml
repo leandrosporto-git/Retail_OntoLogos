@@ -3,6 +3,10 @@ services:
     image: neo4j:5.26-community
     environment:
       NEO4J_AUTH: neo4j/retail_ontologos
+      # memória fixa: bases reais (40 mil produtos-cor) cabem com folga; exige uns 3 GB livres no Docker
+      NEO4J_server_memory_heap_initial__size: 1500m
+      NEO4J_server_memory_heap_max__size: 1500m
+      NEO4J_server_memory_pagecache_size: 512m
     ports:
       - "7474:7474"   # navegador do Neo4j: http://localhost:7474
       - "7687:7687"
