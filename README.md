@@ -60,6 +60,30 @@ python -m retail_ontologos.motor              # roda as regras
 streamlit run app/streamlit_app.py
 ```
 
+### Rodar com dados reais (fora do repositório)
+
+Os dados reais de uma empresa nunca vão para o repositório. Para usá-los:
+
+1. Crie a pasta `dados/real` (ela está no `.gitignore`).
+2. Coloque nela a planilha modelo preenchida (`.xlsx`, uma aba por tabela: marcas, colecoes, filiais, produtos,
+   produtos_cor, skus, classificacoes, estoque, vendas) ou os CSV de mesmo nome.
+3. Coloque também um `parametros.yaml` só com o que muda em relação a `regras/parametros.yaml`, por exemplo:
+
+```yaml
+data_referencia: "2026-10-31"          # data da foto de estoque
+inicio_historico_vendas: "2025-11-01"  # primeiro dia coberto pelas vendas
+escopo: {codigo: OFFPREMIUM, nome: "Off Premium", fachada: "OFF"}  # códigos entre aspas
+```
+
+4. Rode com a variável `DADOS` apontando para a pasta:
+
+```bash
+DADOS=dados/real docker compose up --build             # Linux/macOS
+$env:DADOS="dados/real"; docker compose up --build     # Windows (PowerShell)
+```
+
+Os testes usam sempre a base fictícia, mesmo com `DADOS` definida.
+
 ### Testes
 
 ```bash

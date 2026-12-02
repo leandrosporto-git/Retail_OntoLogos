@@ -18,12 +18,14 @@ from __future__ import annotations
 import argparse
 import csv
 import re
+from datetime import date, datetime
 from pathlib import Path
 
 import yaml
+from openpyxl import load_workbook
 from rdflib import RDF, RDFS, URIRef
 
-from .conexao import conectar, RAIZ
+from .conexao import conectar, pasta_dados, RAIZ
 from .ontologia import carregar_grafo, NS
 
 # Listas de valores: classe enumerada -> rótulos extras do nó (superclasses).
@@ -41,15 +43,59 @@ def nome_relacionamento(propriedade: str) -> str:
     return re.sub(r"(?<!^)(?=[A-Z])", "_", propriedade).upper()
 
 
+def _mesclar(base: dict, extra: dict) -> dict:
+    for chave, valor in extra.items():
+        base[chave] = _mesclar(base.get(chave, {}), valor) if isinstance(valor, dict) else valor
+    return base
+
+
 def ler_parametros() -> dict:
+    """Parâmetros das regras. Se a pasta de dados tiver um parametros.yaml próprio (ex.: a data da foto
+    de estoque e o início do histórico de vendas de uma base real), ele sobrepõe os valores do repositório."""
     with open(RAIZ / "regras" / "parametros.yaml", encoding="utf-8") as f:
-        return yaml.safe_load(f)
+        parametros = yaml.safe_load(f)
+    local = pasta_dados() / "parametros.yaml"
+    if local.exists():
+        with open(local, encoding="utf-8") as f:
+            parametros = _mesclar(parametros, yaml.safe_load(f) or {})
+    return parametros
+
+
+def _texto(valor) -> str:
+    """Célula do Excel -> texto no mesmo formato dos CSV (datas AAAA-MM-DD, inteiros sem ',0')."""
+    if valor is None:
+        return ""
+    if isinstance(valor, (datetime, date)):
+        return valor.strftime("%Y-%m-%d")
+    if isinstance(valor, float) and valor.is_integer():
+        return str(int(valor))
+    return str(valor).strip()
+
+
+def _ler_planilha(pasta: Path, nome: str) -> list[dict] | None:
+    """Lê a aba `nome` da planilha modelo (.xlsx) que estiver na pasta, se houver uma."""
+    for arquivo in sorted(pasta.glob("*.xlsx")):
+        if arquivo.name.startswith("~$"):  # arquivo temporário do Excel aberto
+            continue
+        livro = load_workbook(arquivo, read_only=True, data_only=True)
+        if nome not in livro.sheetnames:
+            continue
+        linhas = livro[nome].iter_rows(values_only=True)
+        cabecalho = [_texto(c) for c in next(linhas)]
+        registros = []
+        for linha in linhas:
+            valores = [_texto(c) for c in linha]
+            if any(valores):
+                registros.append({k: v for k, v in zip(cabecalho, valores) if k})
+        return registros
+    return None
 
 
 def _ler_csv(pasta: Path, nome: str) -> list[dict]:
+    """Lê a tabela `nome` do CSV da pasta ou, se não houver CSV, da aba de mesmo nome da planilha modelo."""
     arquivo = pasta / f"{nome}.csv"
     if not arquivo.exists():
-        return []
+        return _ler_planilha(pasta, nome) or []
     with open(arquivo, encoding="utf-8") as f:
         return list(csv.DictReader(f))
 
@@ -215,7 +261,7 @@ def carregar_tudo(pasta: Path) -> dict[str, int]:
 
 def main() -> None:
     p = argparse.ArgumentParser(description="Carrega o grafo no Neo4j (apaga o conteúdo anterior).")
-    p.add_argument("--dados", type=Path, default=RAIZ / "dados" / "exemplo")
+    p.add_argument("--dados", type=Path, default=pasta_dados())
     a = p.parse_args()
     print(carregar_tudo(a.dados))
 
